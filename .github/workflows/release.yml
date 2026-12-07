@@ -1,0 +1,68 @@
+name: release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  checks:
+    uses: ./.github/workflows/ci.yml
+
+  publish:
+    needs: checks
+    runs-on: ubuntu-latest
+    environment: npm
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          registry-url: https://registry.npmjs.org
+      - run: npm install --global npm@11.15.0
+      - run: npm ci
+      - name: Verify release identity
+        run: |
+          node - <<'NODE'
+          const pkg = require('./package.json');
+          const lock = require('./package-lock.json');
+          if (`v${pkg.version}` !== process.env.GITHUB_REF_NAME) throw new Error('Tag does not match package version');
+          if (lock.version !== pkg.version || lock.packages[''].version !== pkg.version) throw new Error('Lockfile version does not match package version');
+          if (pkg.repository?.url !== `git+https://github.com/${process.env.GITHUB_REPOSITORY}.git`) throw new Error('Repository URL does not match');
+          NODE
+      - run: npm audit --omit=dev --audit-level=high
+      - run: npm pack
+      - name: Smoke install the packed tarball
+        run: |
+          mkdir -p "$RUNNER_TEMP/jobs-smoke"
+          cd "$RUNNER_TEMP/jobs-smoke"
+          npm init -y >/dev/null
+          npm install --no-audit --no-fund "$GITHUB_WORKSPACE"/redkern-node-red-jobs-*.tgz
+          node - <<'NODE'
+          require('@redkern/node-red-jobs/package.json');
+          require('@redkern/node-red-jobs/testing');
+          NODE
+      - name: Publish bootstrap prerelease
+        if: contains(github.ref_name, '-')
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_BOOTSTRAP_TOKEN }}
+        run: npm publish redkern-node-red-jobs-*.tgz --access public --provenance --tag next
+      - name: Publish stable release
+        if: ${{ !contains(github.ref_name, '-') }}
+        run: env -u NODE_AUTH_TOKEN npm publish redkern-node-red-jobs-*.tgz --access public --provenance --tag latest
+      - name: Create stable GitHub release
+        if: ${{ !contains(github.ref_name, '-') }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" redkern-node-red-jobs-*.tgz \
+            --title "$GITHUB_REF_NAME" --generate-notes --verify-tag

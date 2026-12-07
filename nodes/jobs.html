@@ -1,0 +1,793 @@
+<script type="text/javascript">
+(function () {
+    "use strict";
+    var CATEGORY = "redkern jobs";
+    var UNITS = { ms: "ms", s: "s", min: "min", h: "h", d: "d" };
+
+    function queueName(id) {
+        var q = id && RED.nodes.node(id);
+        return q ? q.queueName : "";
+    }
+    function sameQueue(a, b) {
+        var na = queueName(a);
+        return !!na && na === queueName(b);
+    }
+    function findNodes(type, predicate) {
+        var out = [];
+        RED.nodes.eachNode(function (n) { if (n.type === type && (!predicate || predicate(n))) out.push(n); });
+        return out;
+    }
+    function unitOptions(selector, value) {
+        var $s = $(selector);
+        Object.keys(UNITS).forEach(function (u) { $s.append($("<option>").val(u).text(UNITS[u])); });
+        $s.val(value);
+    }
+
+    // ------------------------------------------------------------- queue
+    RED.nodes.registerType("redkern-jobs-queue", {
+        category: "config",
+        color: "#DCC3A1",
+        paletteLabel: "jobs queue",
+        defaults: {
+            name: { value: "" },
+            queueName: { value: "", required: true, validate: RED.validators.regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$/) },
+            redisMode: { value: "standalone" },
+            redisHost: { value: "" },
+            redisPort: { value: 6379, validate: RED.validators.number() },
+            redisNodes: { value: "[]" },
+            redisDb: { value: 0, validate: RED.validators.number() },
+            redisTls: { value: false },
+            redisConnectTimeoutMs: { value: 10000, validate: RED.validators.number() },
+            redisCommandTimeoutMs: { value: 5000, validate: RED.validators.number() },
+            visibilityMs: { value: 300000, validate: RED.validators.number() },
+            ttlMs: {
+                value: 21600000,
+                validate: function (v) {
+                    var ttl = Number(v), vis = Number(this.visibilityMs);
+                    if (!isFinite(ttl) || ttl < 0) return "ttl must be >= 0";
+                    if (ttl > 0 && ttl < vis) return "ttl is shorter than visibility";
+                    return true;
+                }
+            },
+            maxAttempts: { value: 5, validate: RED.validators.number() },
+            retryInitialMs: { value: 30000, validate: RED.validators.number() },
+            retryMaxMs: { value: 1800000, validate: RED.validators.number() },
+            maxMsgBytes: { value: 65536, validate: RED.validators.number() },
+            lagWarnMs: { value: 60000, validate: RED.validators.number() }
+        },
+        credentials: { redisUsername: { type: "text" }, redisPassword: { type: "password" } },
+        label: function () { return this.name || this.queueName || "jobs queue"; },
+        oneditprepare: function () {
+            var tabs = RED.tabs.create({
+                id: "redkern-jobs-queue-tabs",
+                onchange: function (tab) {
+                    $("#redkern-jobs-queue-tabs-content > div").hide();
+                    $("#" + tab.id).show();
+                }
+            });
+            tabs.addTab({ id: "redkern-jobs-queue-tab-queue", label: "Queue" });
+            tabs.addTab({ id: "redkern-jobs-queue-tab-redis", label: "Redis" });
+            $("#node-config-input-redisMode").on("change", function () {
+                var cluster = $(this).val() === "cluster";
+                $(".redkern-jobs-standalone").toggle(!cluster);
+                $(".redkern-jobs-cluster").toggle(cluster);
+            }).trigger("change");
+        }
+    });
+
+    // ---------------------------------------------------------- schedule
+    RED.nodes.registerType("redkern-jobs-schedule", {
+        category: CATEGORY,
+        color: "#DCC3A1",
+        icon: "redkern-jobs-schedule.svg",
+        paletteLabel: "schedule",
+        inputs: 1,
+        outputs: 1,
+        inputLabels: "msg to run later",
+        outputLabels: "scheduled",
+        defaults: {
+            name: { value: "" },
+            queue: {
+                value: "", type: "redkern-jobs-queue", required: true,
+                validate: function (v) {
+                    if (!v) return false;
+                    var self = this;
+                    var workers = findNodes("redkern-jobs-worker", function (w) { return sameQueue(w.queue, v) && !w.d; });
+                    return workers.length ? true : "No jobs worker for queue " + (queueName(v) || "?") + " on this instance";
+                }
+            },
+            timeMode: { value: "delay" },
+            delay: { value: "2", validate: RED.validators.typedInput("delayType") },
+            delayType: { value: "num" },
+            delayUnit: { value: "h" },
+            at: { value: "at" },
+            atType: { value: "msg" },
+            jitterMs: { value: 0, validate: RED.validators.number() },
+            idType: { value: "uuid" },
+            jobId: { value: "" },
+            onExists: { value: "replace" },
+            ttl: { value: "" },
+            ttlUnit: { value: "h" },
+            tags: { value: [], validate: function (v) { return !v || v.length <= 8 || "At most 8 tags"; } }
+        },
+        label: function () {
+            if (this.name) return this.name;
+            var q = queueName(this.queue) || "schedule";
+            if (this.timeMode === "at") return q + " · at " + this.atType + "." + this.at;
+            if (this.timeMode === "nextOpenAt") return q + " · at next window";
+            if (this.delayType === "num") return q + " · +" + this.delay + " " + this.delayUnit;
+            return q + " · +" + this.delayType + "." + this.delay + " " + this.delayUnit;
+        },
+        labelStyle: function () { return this.name ? "node_label_italic" : ""; },
+        oneditprepare: function () {
+            var node = this;
+            unitOptions("#node-input-delayUnit", node.delayUnit);
+            unitOptions("#node-input-ttlUnit", node.ttlUnit);
+            $("#node-input-delay").typedInput({ default: "num", typeField: "#node-input-delayType", types: ["num", "msg", "flow", "global", "env"] });
+            $("#node-input-at").typedInput({ default: "msg", typeField: "#node-input-atType", types: ["msg", "flow", "global", "env"] });
+            $("#node-input-timeMode").on("change", function () {
+                var mode = $(this).val();
+                $(".redkern-jobs-mode-delay").toggle(mode === "delay");
+                $(".redkern-jobs-mode-at").toggle(mode === "at");
+                $(".redkern-jobs-mode-window").toggle(mode === "nextOpenAt");
+            }).trigger("change");
+            $("#node-input-idType").on("change", function () {
+                var t = $(this).val();
+                $(".redkern-jobs-id-value").toggle(t !== "uuid");
+                $("#node-input-jobId").attr("placeholder", t === "template" ? "review:{{payload.tripId}}" : t === "msg" ? "payload.tripId" : "fixed-id");
+            }).trigger("change");
+            var list = $("#node-input-tags-container").editableList({
+                addItem: function (row, index, data) {
+                    $("<input/>", { type: "text", class: "node-input-tag", style: "width:100%", placeholder: "rider:{{payload.riderId}}" })
+                        .appendTo(row).val(typeof data === "string" ? data : "");
+                },
+                removable: true,
+                sortable: true,
+                height: 140,
+                addButton: "tag"
+            });
+            (node.tags || []).forEach(function (t) { list.editableList("addItem", t); });
+        },
+        oneditsave: function () {
+            var tags = [];
+            $("#node-input-tags-container").editableList("items").each(function () {
+                var v = $(this).find(".node-input-tag").val().trim();
+                if (v) tags.push(v);
+            });
+            this.tags = tags;
+        },
+        oneditresize: function (size) {
+            var rows = $("#dialog-form>div:not(.node-input-tags-row)");
+            var height = size.height;
+            rows.each(function () { height -= $(this).outerHeight(true); });
+            $("#node-input-tags-container").editableList("height", Math.max(100, height - 30));
+        }
+    });
+
+    // ------------------------------------------------------------ cancel
+    RED.nodes.registerType("redkern-jobs-cancel", {
+        category: CATEGORY,
+        color: "#DCC3A1",
+        icon: "redkern-jobs-cancel.svg",
+        paletteLabel: "cancel",
+        inputs: 1,
+        outputs: 1,
+        inputLabels: "msg with id or tag",
+        outputLabels: "msg.redkern.jobs.cancelled",
+        defaults: {
+            name: { value: "" },
+            queue: { value: "", type: "redkern-jobs-queue", required: true },
+            by: { value: "id" },
+            idType: { value: "msg" },
+            jobId: { value: "payload.jobId" },
+            tag: { value: "" }
+        },
+        label: function () {
+            if (this.name) return this.name;
+            var q = queueName(this.queue) || "cancel";
+            return q + (this.by === "tag" ? " · cancel tag" : " · cancel");
+        },
+        labelStyle: function () { return this.name ? "node_label_italic" : ""; },
+        oneditprepare: function () {
+            $("#node-input-by").on("change", function () {
+                var tag = $(this).val() === "tag";
+                $(".redkern-jobs-by-id").toggle(!tag);
+                $(".redkern-jobs-by-tag").toggle(tag);
+            }).trigger("change");
+        }
+    });
+
+    // ------------------------------------------------------------ worker
+    RED.nodes.registerType("redkern-jobs-worker", {
+        category: CATEGORY,
+        color: "#DCC3A1",
+        icon: "redkern-jobs-worker.svg",
+        paletteLabel: "worker",
+        inputs: 0,
+        outputs: 2,
+        outputLabels: ["due", "dead"],
+        defaults: {
+            name: { value: "" },
+            queue: { value: "", type: "redkern-jobs-queue", required: true },
+            pollMs: { value: 1000, validate: RED.validators.number() },
+            batchSize: { value: 10, validate: RED.validators.number() },
+            concurrency: { value: 10, validate: RED.validators.number() },
+            completion: {
+                value: "ack",
+                validate: function (v) {
+                    if (v !== "ack" || !this.queue) return true;
+                    var self = this;
+                    var acks = findNodes("redkern-jobs-ack", function (a) { return a.z === self.z && sameQueue(a.queue, self.queue) && !a.d; });
+                    return acks.length ? true : "completion: ack needs a jobs ack node for this queue on this tab";
+                }
+            }
+        },
+        label: function () { return this.name || ((queueName(this.queue) || "jobs") + " · worker"); },
+        labelStyle: function () { return this.name ? "node_label_italic" : ""; }
+    });
+
+    // --------------------------------------------------------------- ack
+    RED.nodes.registerType("redkern-jobs-ack", {
+        category: CATEGORY,
+        color: "#DCC3A1",
+        icon: "redkern-jobs-ack.svg",
+        paletteLabel: "ack",
+        align: "right",
+        inputs: 1,
+        outputs: 0,
+        inputLabels: "msg from worker",
+        defaults: {
+            name: { value: "" },
+            queue: { value: "", type: "redkern-jobs-queue", required: true },
+            action: { value: "ack" }
+        },
+        label: function () { return this.name || ((queueName(this.queue) || "jobs") + " · " + (this.action === "msg" ? "ack/nack" : this.action)); },
+        labelStyle: function () { return this.name ? "node_label_italic" : ""; }
+    });
+
+    // ----------------------------------------------------------- inspect
+    RED.nodes.registerType("redkern-jobs-inspect", {
+        category: CATEGORY,
+        color: "#DCC3A1",
+        icon: "redkern-jobs-inspect.svg",
+        paletteLabel: "inspect",
+        inputs: 1,
+        outputs: 1,
+        inputLabels: "query or msg.control",
+        outputLabels: "msg.payload",
+        defaults: {
+            name: { value: "" },
+            queue: { value: "", type: "redkern-jobs-queue", required: true }
+        },
+        label: function () { return this.name || ((queueName(this.queue) || "jobs") + " · inspect"); },
+        labelStyle: function () { return this.name ? "node_label_italic" : ""; }
+    });
+
+    // ----------------------------------------------------------- sidebar
+    // JOB-UI-2: queues, lag, dead in 24 h, pause, 12 h due histogram, job search.
+    var sidebarReady = false;
+    function initSidebar() {
+        if (sidebarReady) return;
+        sidebarReady = true;
+        var base = "redkern/jobs/";
+        var $content = $('<div class="redkern-jobs-sidebar" style="position:absolute;top:0;bottom:0;left:0;right:0;overflow-y:auto"></div>');
+        var $toolbar = $('<div class="red-ui-sidebar-header" style="padding:6px 8px;"><span class="redkern-jobs-updated" style="flex:1"></span></div>');
+        var $refresh = $('<button class="red-ui-button red-ui-button-small"><i class="fa fa-refresh"></i></button>').appendTo($toolbar);
+        var $queues = $('<div class="redkern-jobs-queues" style="padding:8px"></div>').appendTo($content);
+        var $search = $(
+            '<div style="padding:8px;border-top:1px solid var(--red-ui-secondary-border-color)">' +
+            '<div style="display:flex;gap:4px;margin-bottom:6px">' +
+            '<select class="redkern-jobs-q" style="flex:1"></select>' +
+            '<select class="redkern-jobs-kind" style="width:70px"><option value="id">id</option><option value="tag">tag</option></select></div>' +
+            '<div style="display:flex;gap:4px"><input type="text" class="redkern-jobs-term" style="flex:1" placeholder="review:42 or rider:7">' +
+            '<button class="red-ui-button redkern-jobs-find"><i class="fa fa-search"></i></button></div>' +
+            '<div class="redkern-jobs-result" style="margin-top:8px"></div></div>'
+        ).appendTo($content);
+
+        function fmtMs(ms) {
+            if (ms == null) return "-";
+            if (ms < 1000) return Math.round(ms) + " ms";
+            if (ms < 60000) return (Math.round(ms / 100) / 10) + " s";
+            if (ms < 3600000) return Math.round(ms / 60000) + " min";
+            return (Math.round(ms / 360000) / 10) + " h";
+        }
+        function fmtTime(ms) { return ms ? new Date(ms).toLocaleString() : "-"; }
+        function esc(s) { return $("<div>").text(String(s)).html(); }
+        function fail(xhr) {
+            var body = xhr.responseJSON || {};
+            RED.notify("jobs: " + (body.error || xhr.statusText || "request failed") + (body.code ? " (" + body.code + ")" : ""), "error");
+        }
+        function post(path, body, done) {
+            $.ajax({ url: base + path, method: "POST", contentType: "application/json", data: JSON.stringify(body) })
+                .done(function (r) { if (done) done(r); refresh(); })
+                .fail(fail);
+        }
+
+        function histogram(counts) {
+            var max = Math.max.apply(null, counts.concat([1]));
+            var bars = counts.map(function (c, i) {
+                var h = Math.round((c / max) * 28);
+                return '<div title="+' + i + "..+" + (i + 1) + " h: " + c + '" style="flex:1;display:flex;align-items:flex-end;height:30px">' +
+                    '<div style="width:100%;height:' + Math.max(h, c ? 2 : 0) + 'px;background:#DCC3A1"></div></div>';
+            }).join("");
+            return '<div style="display:flex;gap:2px;margin-top:4px">' + bars + '</div>' +
+                '<div style="display:flex;justify-content:space-between;font-size:10px;opacity:.7"><span>now</span><span>+12 h</span></div>';
+        }
+
+        function renderQueues(data) {
+            $queues.empty();
+            var $select = $search.find(".redkern-jobs-q");
+            var current = $select.val();
+            $select.empty();
+            if (!data.queues.length) {
+                $queues.append('<div style="opacity:.7">No active jobs queues. Deploy a flow with a jobs queue.</div>');
+            }
+            data.queues.forEach(function (q) {
+                $select.append($("<option>").val(q.name).text(q.name));
+                var $card = $('<div style="border:1px solid var(--red-ui-secondary-border-color);border-radius:4px;padding:6px 8px;margin-bottom:8px"></div>');
+                if (q.error) {
+                    $card.append('<b>' + esc(q.name) + '</b><div style="color:#c00">' + esc(q.error) + '</div>');
+                    $queues.append($card);
+                    return;
+                }
+                var lagWarn = q.lagWarnMs > 0 && q.lagMs > q.lagWarnMs;
+                var $head = $('<div style="display:flex;align-items:center;gap:6px"><b style="flex:1">' + esc(q.name) + '</b></div>');
+                if (q.paused) $head.append('<span class="red-ui-debug-msg-type-string" style="color:#2a7ac0">paused</span>');
+                var $toggle = $('<button class="red-ui-button red-ui-button-small"></button>')
+                    .html(q.paused ? '<i class="fa fa-play"></i> resume' : '<i class="fa fa-pause"></i> pause')
+                    .on("click", function () {
+                        var action = q.paused ? "resume" : "pause";
+                        if (action === "pause" || confirm("Resume queue " + q.name + "? " + q.ready + " due jobs will run now.")) {
+                            post(action, { queue: q.name });
+                        }
+                    });
+                $head.append($toggle);
+                $card.append($head);
+                $card.append(
+                    '<table style="width:100%;font-size:12px;margin-top:4px"><tr>' +
+                    '<td>scheduled <b>' + q.scheduled + '</b></td><td>due <b>' + q.ready + '</b></td><td>processing <b>' + q.processing + '</b></td></tr><tr>' +
+                    '<td style="' + (lagWarn ? "color:#c80" : "") + '">lag <b>' + fmtMs(q.lagMs) + '</b></td><td>dead 24 h <b>' + q.dead24h + '</b></td><td>local workers <b>' + q.localWorkers + '</b></td></tr></table>'
+                );
+                $card.append(histogram(q.histogram || []));
+                $queues.append($card);
+            });
+            if (current) $select.val(current);
+            $toolbar.find(".redkern-jobs-updated").text("updated " + new Date().toLocaleTimeString());
+        }
+
+        function refresh() {
+            $.getJSON(base + "queues").done(renderQueues).fail(function (xhr) {
+                $queues.html('<div style="opacity:.7">' + esc((xhr.responseJSON && xhr.responseJSON.error) || "Jobs admin API unavailable") + '</div>');
+            });
+        }
+
+        function renderJob(queue, job) {
+            var $row = $('<div style="border:1px solid var(--red-ui-secondary-border-color);border-radius:4px;padding:6px 8px;margin-bottom:6px;font-size:12px"></div>');
+            $row.append('<div><b>' + esc(job.id) + '</b> · ' + esc(job.state) + '</div>');
+            $row.append('<div>due ' + esc(fmtTime(job.dueAt)) + ' · attempts ' + job.attempts + (job.expiresAt ? ' · expires ' + esc(fmtTime(job.expiresAt)) : '') + '</div>');
+            if (job.tags && job.tags.length) $row.append('<div style="opacity:.8">tags: ' + job.tags.map(esc).join(", ") + '</div>');
+            var $actions = $('<div style="display:flex;gap:4px;margin-top:4px;flex-wrap:wrap"></div>').appendTo($row);
+            var $msg = $('<pre style="display:none;max-height:200px;overflow:auto;margin-top:4px"></pre>').appendTo($row);
+            $('<button class="red-ui-button red-ui-button-small">msg</button>').on("click", function () {
+                $.getJSON(base + "job-data", { queue: queue, id: job.id })
+                    .done(function (r) { $msg.text(JSON.stringify(r.msg, null, 2)).show(); })
+                    .fail(fail);
+            }).appendTo($actions);
+            if (job.state === "scheduled") {
+                $('<button class="red-ui-button red-ui-button-small">run now</button>').on("click", function () {
+                    post("run-now", { queue: queue, id: job.id }, find);
+                }).appendTo($actions);
+                $('<button class="red-ui-button red-ui-button-small">reschedule</button>').on("click", function () {
+                    var value = prompt("New time (ISO 8601, e.g. 2026-11-24T08:00:00+02:00)", new Date(job.dueAt).toISOString());
+                    if (value) post("reschedule", { queue: queue, id: job.id, at: value }, find);
+                }).appendTo($actions);
+            }
+            if (job.state === "scheduled" || job.state === "processing") {
+                $('<button class="red-ui-button red-ui-button-small">cancel</button>').on("click", function () {
+                    if (confirm("Cancel job " + job.id + "?")) post("cancel", { queue: queue, id: job.id }, find);
+                }).appendTo($actions);
+            }
+            return $row;
+        }
+
+        function find() {
+            var queue = $search.find(".redkern-jobs-q").val();
+            var kind = $search.find(".redkern-jobs-kind").val();
+            var term = $search.find(".redkern-jobs-term").val().trim();
+            var $result = $search.find(".redkern-jobs-result").empty();
+            if (!queue || !term) return;
+            var query = { queue: queue };
+            query[kind] = term;
+            $.getJSON(base + "job", query).done(function (r) {
+                if (r.job) $result.append(renderJob(queue, r.job));
+                if (r.jobs) {
+                    $result.append('<div style="margin-bottom:4px">' + r.total + ' job(s) with tag</div>');
+                    r.jobs.forEach(function (j) { $result.append(renderJob(queue, j)); });
+                    if (r.total) {
+                        $('<button class="red-ui-button red-ui-button-small">cancel all with tag</button>').on("click", function () {
+                            if (confirm("Cancel " + r.total + " job(s) with tag " + term + "?")) post("cancel", { queue: queue, tag: term }, find);
+                        }).appendTo($result);
+                    }
+                }
+            }).fail(function (xhr) {
+                if (xhr.status === 404) $result.text("Not found");
+                else fail(xhr);
+            });
+        }
+
+        $refresh.on("click", refresh);
+        $search.find(".redkern-jobs-find").on("click", find);
+        $search.find(".redkern-jobs-term").on("keydown", function (e) { if (e.key === "Enter") find(); });
+
+        var timer = null;
+        RED.sidebar.addTab({
+            id: "redkern-jobs",
+            label: "jobs",
+            name: "Jobs",
+            iconClass: "fa fa-archive",
+            content: $content,
+            toolbar: $toolbar,
+            enableOnEdit: true,
+            onchange: function () {
+                refresh();
+                if (!timer) timer = setInterval(function () { if ($content.is(":visible")) refresh(); }, 5000);
+            }
+        });
+    }
+    RED.events.on("runtime-state", initSidebar);
+    $(function () { setTimeout(initSidebar, 0); });
+})();
+</script>
+
+<!-- ------------------------------------------------------------ templates -->
+
+<script type="text/html" data-template-name="redkern-jobs-queue">
+    <div class="form-row">
+        <label for="node-config-input-name"><i class="fa fa-tag"></i> Name</label>
+        <input type="text" id="node-config-input-name" placeholder="Name">
+    </div>
+    <div class="form-row redkern-jobs-queue-tabs-row">
+        <ul style="min-width:500px;margin-bottom:20px" id="redkern-jobs-queue-tabs"></ul>
+    </div>
+    <div id="redkern-jobs-queue-tabs-content">
+        <div id="redkern-jobs-queue-tab-queue">
+            <div class="form-row">
+                <label for="node-config-input-queueName"><i class="fa fa-archive"></i> Queue</label>
+                <input type="text" id="node-config-input-queueName" placeholder="review-push">
+            </div>
+            <div class="form-row">
+                <label for="node-config-input-visibilityMs">Visibility, ms</label>
+                <input type="text" id="node-config-input-visibilityMs" style="width:120px">
+            </div>
+            <div class="form-row">
+                <label for="node-config-input-ttlMs">Job TTL, ms</label>
+                <input type="text" id="node-config-input-ttlMs" style="width:120px"> <span style="opacity:.7">0 = no TTL</span>
+            </div>
+            <div class="form-row">
+                <label for="node-config-input-maxAttempts">Max attempts</label>
+                <input type="text" id="node-config-input-maxAttempts" style="width:120px">
+            </div>
+            <div class="form-row">
+                <label for="node-config-input-retryInitialMs">Retry, ms</label>
+                <input type="text" id="node-config-input-retryInitialMs" style="width:100px"> to
+                <input type="text" id="node-config-input-retryMaxMs" style="width:100px">
+            </div>
+            <div class="form-row">
+                <label for="node-config-input-maxMsgBytes">Max msg, bytes</label>
+                <input type="text" id="node-config-input-maxMsgBytes" style="width:120px">
+            </div>
+            <div class="form-row">
+                <label for="node-config-input-lagWarnMs">Lag warn, ms</label>
+                <input type="text" id="node-config-input-lagWarnMs" style="width:120px">
+            </div>
+        </div>
+        <div id="redkern-jobs-queue-tab-redis" style="display:none">
+            <div class="form-row">
+                <label for="node-config-input-redisMode">Mode</label>
+                <select id="node-config-input-redisMode">
+                    <option value="standalone">standalone</option>
+                    <option value="cluster">cluster</option>
+                </select>
+            </div>
+            <div class="form-row redkern-jobs-standalone">
+                <label for="node-config-input-redisHost">Host</label>
+                <input type="text" id="node-config-input-redisHost" style="width:45%" placeholder="redis.internal">
+                <input type="text" id="node-config-input-redisPort" style="width:70px">
+            </div>
+            <div class="form-row redkern-jobs-standalone">
+                <label for="node-config-input-redisDb">DB</label>
+                <input type="text" id="node-config-input-redisDb" style="width:70px">
+            </div>
+            <div class="form-row redkern-jobs-cluster">
+                <label for="node-config-input-redisNodes">Nodes</label>
+                <input type="text" id="node-config-input-redisNodes" placeholder='[{"host":"redis-0","port":6379}]'>
+            </div>
+            <div class="form-row">
+                <label for="node-config-input-redisUsername">Username</label>
+                <input type="text" id="node-config-input-redisUsername">
+            </div>
+            <div class="form-row">
+                <label for="node-config-input-redisPassword">Password</label>
+                <input type="password" id="node-config-input-redisPassword">
+            </div>
+            <div class="form-row">
+                <label for="node-config-input-redisTls">TLS</label>
+                <input type="checkbox" id="node-config-input-redisTls" style="width:auto">
+            </div>
+            <div class="form-row">
+                <label for="node-config-input-redisConnectTimeoutMs">Timeouts, ms</label>
+                <input type="text" id="node-config-input-redisConnectTimeoutMs" style="width:90px" title="connect">
+                <input type="text" id="node-config-input-redisCommandTimeoutMs" style="width:90px" title="command">
+            </div>
+        </div>
+    </div>
+</script>
+
+<script type="text/html" data-template-name="redkern-jobs-schedule">
+    <div class="form-row">
+        <label for="node-input-queue"><i class="fa fa-archive"></i> Queue</label>
+        <input type="text" id="node-input-queue">
+    </div>
+    <div class="form-row">
+        <label for="node-input-timeMode"><i class="fa fa-clock-o"></i> When</label>
+        <select id="node-input-timeMode" style="width:70%">
+            <option value="delay">after a delay</option>
+            <option value="at">at a time from msg</option>
+            <option value="nextOpenAt">when the time gate window opens</option>
+        </select>
+    </div>
+    <div class="form-row redkern-jobs-mode-delay">
+        <label for="node-input-delay">Delay</label>
+        <input type="text" id="node-input-delay" style="width:45%">
+        <input type="hidden" id="node-input-delayType">
+        <select id="node-input-delayUnit" style="width:80px"></select>
+    </div>
+    <div class="form-row redkern-jobs-mode-at">
+        <label for="node-input-at">Time</label>
+        <input type="text" id="node-input-at" style="width:70%">
+        <input type="hidden" id="node-input-atType">
+    </div>
+    <div class="form-row redkern-jobs-mode-window">
+        <label>&nbsp;</label>
+        <span style="opacity:.8">uses <code>msg.redkern.scheduler.nextOpenAt</code>, now if absent</span>
+    </div>
+    <div class="form-row">
+        <label for="node-input-jitterMs">Jitter, ms</label>
+        <input type="text" id="node-input-jitterMs" style="width:100px">
+    </div>
+    <div class="form-row">
+        <label for="node-input-idType"><i class="fa fa-key"></i> Job id</label>
+        <select id="node-input-idType" style="width:110px">
+            <option value="uuid">random</option>
+            <option value="template">template</option>
+            <option value="msg">msg.</option>
+            <option value="str">fixed</option>
+        </select>
+        <span class="redkern-jobs-id-value"><input type="text" id="node-input-jobId" style="width:calc(70% - 115px)"></span>
+    </div>
+    <div class="form-row">
+        <label for="node-input-onExists">If id exists</label>
+        <select id="node-input-onExists" style="width:70%">
+            <option value="replace">replace (new time and msg)</option>
+            <option value="keep">keep the first</option>
+            <option value="error">error</option>
+        </select>
+    </div>
+    <div class="form-row">
+        <label for="node-input-ttl">TTL</label>
+        <input type="text" id="node-input-ttl" style="width:100px" placeholder="queue">
+        <select id="node-input-ttlUnit" style="width:80px"></select>
+    </div>
+    <div class="form-row node-input-tags-row">
+        <label><i class="fa fa-tags"></i> Tags</label>
+        <ol id="node-input-tags-container"></ol>
+    </div>
+    <div class="form-row">
+        <label for="node-input-name"><i class="fa fa-tag"></i> Name</label>
+        <input type="text" id="node-input-name" placeholder="Name">
+    </div>
+</script>
+
+<script type="text/html" data-template-name="redkern-jobs-cancel">
+    <div class="form-row">
+        <label for="node-input-queue"><i class="fa fa-archive"></i> Queue</label>
+        <input type="text" id="node-input-queue">
+    </div>
+    <div class="form-row">
+        <label for="node-input-by">Cancel by</label>
+        <select id="node-input-by" style="width:70%">
+            <option value="id">job id</option>
+            <option value="tag">tag (all jobs of the queue with it)</option>
+        </select>
+    </div>
+    <div class="form-row redkern-jobs-by-id">
+        <label for="node-input-idType"><i class="fa fa-key"></i> Job id</label>
+        <select id="node-input-idType" style="width:110px">
+            <option value="msg">msg.</option>
+            <option value="template">template</option>
+            <option value="str">fixed</option>
+        </select>
+        <input type="text" id="node-input-jobId" style="width:calc(70% - 115px)">
+    </div>
+    <div class="form-row redkern-jobs-by-tag">
+        <label for="node-input-tag"><i class="fa fa-tags"></i> Tag</label>
+        <input type="text" id="node-input-tag" style="width:70%" placeholder="rider:{{payload.riderId}}">
+    </div>
+    <div class="form-row">
+        <label for="node-input-name"><i class="fa fa-tag"></i> Name</label>
+        <input type="text" id="node-input-name" placeholder="Name">
+    </div>
+</script>
+
+<script type="text/html" data-template-name="redkern-jobs-worker">
+    <div class="form-row">
+        <label for="node-input-queue"><i class="fa fa-archive"></i> Queue</label>
+        <input type="text" id="node-input-queue">
+    </div>
+    <div class="form-row">
+        <label for="node-input-completion">Completion</label>
+        <select id="node-input-completion" style="width:70%">
+            <option value="ack">wait for a jobs ack node (at-least-once)</option>
+            <option value="auto">ack on send (at-most-once)</option>
+        </select>
+    </div>
+    <div class="form-row">
+        <label for="node-input-concurrency">Concurrency</label>
+        <input type="text" id="node-input-concurrency" style="width:100px">
+    </div>
+    <div class="form-row">
+        <label for="node-input-batchSize">Batch</label>
+        <input type="text" id="node-input-batchSize" style="width:100px">
+    </div>
+    <div class="form-row">
+        <label for="node-input-pollMs">Poll, ms</label>
+        <input type="text" id="node-input-pollMs" style="width:100px">
+    </div>
+    <div class="form-row">
+        <label for="node-input-name"><i class="fa fa-tag"></i> Name</label>
+        <input type="text" id="node-input-name" placeholder="Name">
+    </div>
+</script>
+
+<script type="text/html" data-template-name="redkern-jobs-ack">
+    <div class="form-row">
+        <label for="node-input-queue"><i class="fa fa-archive"></i> Queue</label>
+        <input type="text" id="node-input-queue">
+    </div>
+    <div class="form-row">
+        <label for="node-input-action">Action</label>
+        <select id="node-input-action" style="width:70%">
+            <option value="ack">ack (done, remove)</option>
+            <option value="nack">nack (retry with backoff)</option>
+            <option value="msg">from msg.redkern.jobs.action</option>
+        </select>
+    </div>
+    <div class="form-row">
+        <label for="node-input-name"><i class="fa fa-tag"></i> Name</label>
+        <input type="text" id="node-input-name" placeholder="Name">
+    </div>
+</script>
+
+<script type="text/html" data-template-name="redkern-jobs-inspect">
+    <div class="form-row">
+        <label for="node-input-queue"><i class="fa fa-archive"></i> Queue</label>
+        <input type="text" id="node-input-queue">
+    </div>
+    <div class="form-row">
+        <label for="node-input-name"><i class="fa fa-tag"></i> Name</label>
+        <input type="text" id="node-input-name" placeholder="Name">
+    </div>
+</script>
+
+<!-- ----------------------------------------------------------------- help -->
+
+<script type="text/html" data-help-name="redkern-jobs-queue">
+    <p>A durable queue of delayed one-off jobs in Redis. Schedule, cancel, worker, ack and inspect nodes point to it.</p>
+    <h3>Properties</h3>
+    <dl class="message-properties">
+        <dt>Queue <span class="property-type">string</span></dt>
+        <dd>Queue name. All keys live under <code>redkern:job:{name}</code>, one Redis Cluster slot.</dd>
+        <dt>Visibility <span class="property-type">ms</span></dt>
+        <dd>How long a claimed job may stay unacknowledged before any pod gets it again. Default 5 min.</dd>
+        <dt>Job TTL <span class="property-type">ms</span></dt>
+        <dd>A job claimed later than <code>dueAt + ttl</code> goes to the <i>dead</i> output with reason <code>expired</code>. Default 6 h, 0 disables.</dd>
+        <dt>Max attempts</dt>
+        <dd>After this many attempts a nack sends the job to <i>dead</i> with reason <code>max_attempts</code>. Default 5.</dd>
+        <dt>Retry</dt>
+        <dd>Full-jitter exponential backoff for nack, 30 s to 30 min by default.</dd>
+        <dt>Max msg <span class="property-type">bytes</span></dt>
+        <dd>Stored msg size limit, default 64 KB. Store ids and read data in the worker flow.</dd>
+    </dl>
+    <h3>Details</h3>
+    <p>Job keys have no TTL, so <code>volatile-lru</code> never evicts them. Jobs survive a Redis restart only with persistence (AOF).</p>
+</script>
+
+<script type="text/html" data-help-name="redkern-jobs-schedule">
+    <p>Stores the msg as a job that a <b>jobs worker</b> sends out once at the chosen time, on one pod of the cluster.</p>
+    <h3>Inputs</h3>
+    <dl class="message-properties">
+        <dt>any msg</dt>
+        <dd>Stored whole as JSON. Buffers are kept (base64), <code>req</code>, <code>res</code>, functions and cycles are dropped.</dd>
+        <dt class="optional">redkern.scheduler.nextOpenAt <span class="property-type">ISO | ms</span></dt>
+        <dd>With <i>when the time gate window opens</i>: the time from the scheduler time gate.</dd>
+    </dl>
+    <h3>Outputs</h3>
+    <dl class="message-properties">
+        <dt>redkern.jobs <span class="property-type">object</span></dt>
+        <dd><code>{ queue, jobId, dueAt, scheduledAt, expiresAt, tags, result }</code>, result is <code>new</code>, <code>replaced</code> or <code>kept</code>.</dd>
+    </dl>
+    <h3>Details</h3>
+    <p><b>Job id</b> makes scheduling idempotent: the same id replaces (default), keeps the first or fails with <code>JOB_EXISTS</code>.
+    A job that is running is not replaced; the replacement waits for its ack. Templates use <code>{{payload.tripId}}</code>.</p>
+    <p><b>Tags</b> (up to 8, templates) let a jobs cancel node remove all jobs of, for example, <code>rider:{{payload.riderId}}</code>.</p>
+    <p><b>Jitter</b> adds a random 0..N ms so thousands of jobs do not fire in the same second.</p>
+    <p>Errors go to a catch node: <code>JOB_TOO_LARGE</code>, <code>JOB_EXISTS</code>, <code>JOB_TEMPLATE_MISSING</code>, <code>JOB_TIME_INVALID</code>, <code>JOB_DISABLED</code>.</p>
+</script>
+
+<script type="text/html" data-help-name="redkern-jobs-cancel">
+    <p>Cancels a scheduled job by id, or every job of the queue with a tag.</p>
+    <h3>Outputs</h3>
+    <dl class="message-properties">
+        <dt>redkern.jobs.cancelled <span class="property-type">number</span></dt>
+        <dd>How many jobs were cancelled.</dd>
+    </dl>
+    <h3>Details</h3>
+    <p>Tag cancel runs in batches of 500. A job already running is marked cancelled: its ack passes and a nack does not return it.</p>
+</script>
+
+<script type="text/html" data-help-name="redkern-jobs-worker">
+    <p>Sends out jobs whose time has come. Runs on every pod without a leader; each job goes to one pod.</p>
+    <h3>Outputs</h3>
+    <ol class="node-ports">
+        <li>due
+            <dl class="message-properties">
+                <dt>msg</dt><dd>The stored msg, restored whole.</dd>
+                <dt>redkern.jobs <span class="property-type">object</span></dt>
+                <dd><code>{ queue, jobId, token, dueAt, scheduledAt, attempt, tags }</code>. Keep it for the ack node.</dd>
+            </dl>
+        </li>
+        <li>dead
+            <dl class="message-properties">
+                <dt>redkern.jobs.reason <span class="property-type">string</span></dt>
+                <dd><code>expired</code>, <code>max_attempts</code> or <code>corrupt</code>. The job is already deleted from Redis: store it yourself if needed.</dd>
+            </dl>
+        </li>
+    </ol>
+    <h3>Details</h3>
+    <p><b>Completion</b> <code>ack</code> keeps the job until a jobs ack node confirms it (at-least-once: make the flow idempotent, for example dedupe by <code>jobId</code>).
+    <code>auto</code> acks right after send (at-most-once).</p>
+    <p><b>Concurrency</b> caps jobs in flight on this pod; while it is full the pod claims nothing and other pods take the work.</p>
+</script>
+
+<script type="text/html" data-help-name="redkern-jobs-ack">
+    <p>Confirms (ack) or returns for retry (nack) a job from a jobs worker.</p>
+    <h3>Inputs</h3>
+    <dl class="message-properties">
+        <dt>redkern.jobs <span class="property-type">object</span></dt>
+        <dd>As set by the worker.</dd>
+        <dt class="optional">redkern.jobs.action <span class="property-type">ack | nack</span></dt>
+        <dd>With action <i>from msg</i>.</dd>
+        <dt class="optional">retryAfterMs <span class="property-type">number</span></dt>
+        <dd>Retry delay for nack instead of the queue backoff.</dd>
+    </dl>
+    <h3>Details</h3>
+    <p>A nack on the last attempt sends the job to the worker's <i>dead</i> output. A stale token (the job was redelivered) logs a warning and counts a conflict.</p>
+</script>
+
+<script type="text/html" data-help-name="redkern-jobs-inspect">
+    <p>Reads queue state or pauses the queue.</p>
+    <h3>Inputs</h3>
+    <dl class="message-properties">
+        <dt class="optional">control <span class="property-type">pause | resume</span></dt>
+        <dd>Pauses or resumes claims on all pods. Jobs stay in Redis.</dd>
+        <dt class="optional">jobId <span class="property-type">string</span></dt>
+        <dd>Returns one job (without its msg).</dd>
+        <dt class="optional">tag <span class="property-type">string</span></dt>
+        <dd>Returns the count and up to 100 job ids with the tag.</dd>
+    </dl>
+    <h3>Outputs</h3>
+    <dl class="message-properties">
+        <dt>payload <span class="property-type">object</span></dt>
+        <dd>Without a query: <code>{ scheduled, ready, processing, lagMs, dead24h, paused, histogram }</code>, histogram is 12 hourly buckets of due jobs.</dd>
+    </dl>
+</script>

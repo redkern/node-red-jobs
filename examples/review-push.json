@@ -1,0 +1,294 @@
+[
+  {
+    "id": "a1b2c3d4e5f60001",
+    "type": "tab",
+    "label": "jobs: review push",
+    "info": "Trip completed \u2192 push asking for a review 2 h later, unless the rider starts a new trip first."
+  },
+  {
+    "id": "a1b2c3d4e5f60002",
+    "type": "redkern-jobs-queue",
+    "name": "",
+    "queueName": "review-push",
+    "redisMode": "standalone",
+    "redisHost": "${REDIS_HOST}",
+    "redisPort": "6379",
+    "redisNodes": "[]",
+    "redisDb": "0",
+    "redisTls": false,
+    "redisConnectTimeoutMs": "10000",
+    "redisCommandTimeoutMs": "5000",
+    "visibilityMs": "300000",
+    "ttlMs": "21600000",
+    "maxAttempts": "5",
+    "retryInitialMs": "30000",
+    "retryMaxMs": "1800000",
+    "maxMsgBytes": "65536",
+    "lagWarnMs": "60000"
+  },
+  {
+    "id": "a1b2c3d4e5f60010",
+    "type": "inject",
+    "z": "a1b2c3d4e5f60001",
+    "name": "trip completed",
+    "props": [
+      {
+        "p": "payload"
+      }
+    ],
+    "repeat": "",
+    "once": false,
+    "topic": "",
+    "payload": "{\"tripId\":42,\"riderId\":7}",
+    "payloadType": "json",
+    "x": 150,
+    "y": 80,
+    "wires": [
+      [
+        "a1b2c3d4e5f60011"
+      ]
+    ]
+  },
+  {
+    "id": "a1b2c3d4e5f60011",
+    "type": "redkern-jobs-schedule",
+    "z": "a1b2c3d4e5f60001",
+    "name": "",
+    "queue": "a1b2c3d4e5f60002",
+    "timeMode": "delay",
+    "delay": "2",
+    "delayType": "num",
+    "delayUnit": "h",
+    "at": "at",
+    "atType": "msg",
+    "jitterMs": "60000",
+    "idType": "template",
+    "jobId": "review:{{payload.tripId}}",
+    "onExists": "replace",
+    "ttl": "",
+    "ttlUnit": "h",
+    "tags": [
+      "rider:{{payload.riderId}}"
+    ],
+    "x": 400,
+    "y": 80,
+    "wires": [
+      [
+        "a1b2c3d4e5f60012"
+      ]
+    ]
+  },
+  {
+    "id": "a1b2c3d4e5f60012",
+    "type": "debug",
+    "z": "a1b2c3d4e5f60001",
+    "name": "scheduled",
+    "active": true,
+    "tosidebar": true,
+    "console": false,
+    "tostatus": false,
+    "complete": "redkern.jobs",
+    "targetType": "msg",
+    "x": 640,
+    "y": 80,
+    "wires": []
+  },
+  {
+    "id": "a1b2c3d4e5f60020",
+    "type": "inject",
+    "z": "a1b2c3d4e5f60001",
+    "name": "rider started a new trip",
+    "props": [
+      {
+        "p": "payload"
+      }
+    ],
+    "repeat": "",
+    "once": false,
+    "topic": "",
+    "payload": "{\"riderId\":7}",
+    "payloadType": "json",
+    "x": 170,
+    "y": 160,
+    "wires": [
+      [
+        "a1b2c3d4e5f60021"
+      ]
+    ]
+  },
+  {
+    "id": "a1b2c3d4e5f60021",
+    "type": "redkern-jobs-cancel",
+    "z": "a1b2c3d4e5f60001",
+    "name": "",
+    "queue": "a1b2c3d4e5f60002",
+    "by": "tag",
+    "idType": "msg",
+    "jobId": "payload.jobId",
+    "tag": "rider:{{payload.riderId}}",
+    "x": 420,
+    "y": 160,
+    "wires": [
+      [
+        "a1b2c3d4e5f60022"
+      ]
+    ]
+  },
+  {
+    "id": "a1b2c3d4e5f60022",
+    "type": "debug",
+    "z": "a1b2c3d4e5f60001",
+    "name": "cancelled",
+    "active": true,
+    "tosidebar": true,
+    "console": false,
+    "tostatus": false,
+    "complete": "redkern.jobs",
+    "targetType": "msg",
+    "x": 640,
+    "y": 160,
+    "wires": []
+  },
+  {
+    "id": "a1b2c3d4e5f60030",
+    "type": "redkern-jobs-worker",
+    "z": "a1b2c3d4e5f60001",
+    "name": "",
+    "queue": "a1b2c3d4e5f60002",
+    "pollMs": "1000",
+    "batchSize": "10",
+    "concurrency": "10",
+    "completion": "ack",
+    "x": 160,
+    "y": 260,
+    "wires": [
+      [
+        "a1b2c3d4e5f60031",
+        "a1b2c3d4e5f60034"
+      ],
+      [
+        "a1b2c3d4e5f60033"
+      ]
+    ]
+  },
+  {
+    "id": "a1b2c3d4e5f60031",
+    "type": "debug",
+    "z": "a1b2c3d4e5f60001",
+    "name": "send push here",
+    "active": true,
+    "tosidebar": true,
+    "console": false,
+    "tostatus": false,
+    "complete": "true",
+    "targetType": "full",
+    "x": 420,
+    "y": 240,
+    "wires": []
+  },
+  {
+    "id": "a1b2c3d4e5f60034",
+    "type": "redkern-jobs-ack",
+    "z": "a1b2c3d4e5f60001",
+    "name": "",
+    "queue": "a1b2c3d4e5f60002",
+    "action": "ack",
+    "x": 640,
+    "y": 240,
+    "wires": []
+  },
+  {
+    "id": "a1b2c3d4e5f60033",
+    "type": "debug",
+    "z": "a1b2c3d4e5f60001",
+    "name": "dead: store it",
+    "active": true,
+    "tosidebar": true,
+    "console": false,
+    "tostatus": false,
+    "complete": "true",
+    "targetType": "full",
+    "x": 420,
+    "y": 300,
+    "wires": []
+  },
+  {
+    "id": "a1b2c3d4e5f60040",
+    "type": "inject",
+    "z": "a1b2c3d4e5f60001",
+    "name": "stats",
+    "props": [],
+    "repeat": "",
+    "once": false,
+    "topic": "",
+    "x": 130,
+    "y": 400,
+    "wires": [
+      [
+        "a1b2c3d4e5f60041"
+      ]
+    ]
+  },
+  {
+    "id": "a1b2c3d4e5f60041",
+    "type": "redkern-jobs-inspect",
+    "z": "a1b2c3d4e5f60001",
+    "name": "",
+    "queue": "a1b2c3d4e5f60002",
+    "x": 320,
+    "y": 400,
+    "wires": [
+      [
+        "a1b2c3d4e5f60042"
+      ]
+    ]
+  },
+  {
+    "id": "a1b2c3d4e5f60042",
+    "type": "debug",
+    "z": "a1b2c3d4e5f60001",
+    "name": "queue state",
+    "active": true,
+    "tosidebar": true,
+    "console": false,
+    "tostatus": false,
+    "complete": "payload",
+    "targetType": "msg",
+    "x": 520,
+    "y": 400,
+    "wires": []
+  },
+  {
+    "id": "a1b2c3d4e5f60050",
+    "type": "catch",
+    "z": "a1b2c3d4e5f60001",
+    "name": "",
+    "scope": [
+      "a1b2c3d4e5f60011",
+      "a1b2c3d4e5f60021"
+    ],
+    "uncaught": false,
+    "x": 130,
+    "y": 460,
+    "wires": [
+      [
+        "a1b2c3d4e5f60051"
+      ]
+    ]
+  },
+  {
+    "id": "a1b2c3d4e5f60051",
+    "type": "debug",
+    "z": "a1b2c3d4e5f60001",
+    "name": "schedule errors",
+    "active": true,
+    "tosidebar": true,
+    "console": false,
+    "tostatus": false,
+    "complete": "error",
+    "targetType": "msg",
+    "x": 330,
+    "y": 460,
+    "wires": []
+  }
+]

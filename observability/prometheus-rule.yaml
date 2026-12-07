@@ -1,0 +1,46 @@
+# JOB-MET-2: alerts for @redkern/node-red-jobs. Gauges come from one pod per
+# 15 s tick (kit tickLock), so `max by (queue)` reads them across pods.
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: redkern-jobs
+  labels:
+    app.kubernetes.io/part-of: redkern
+spec:
+  groups:
+    - name: redkern-jobs
+      rules:
+        - alert: RedkernJobsLagHigh
+          expr: max by (queue) (redkern_jobs_due_lag_seconds) > 300
+          for: 2m
+          labels:
+            severity: warning
+          annotations:
+            summary: "jobs queue {{ $labels.queue }}: due jobs wait more than 5 min"
+            description: "Workers are down, paused by concurrency, or Redis is slow. Lag {{ $value | humanizeDuration }}."
+        - alert: RedkernJobsDeadGrowing
+          expr: sum by (queue, reason) (increase(redkern_jobs_dead_total[15m])) > 0
+          for: 0m
+          labels:
+            severity: warning
+          annotations:
+            summary: "jobs queue {{ $labels.queue }}: jobs go to dead ({{ $labels.reason }})"
+            description: "{{ $value }} dead jobs in 15 min. expired: workers were late; max_attempts: the flow keeps failing."
+        - alert: RedkernJobsStalled
+          # past the visibility deadline and nobody reclaimed them for another
+          # visibility period (default 5 min) = in processing longer than 2 visibility
+          expr: max by (queue) (redkern_jobs_stalled) > 0
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: "jobs queue {{ $labels.queue }}: jobs stuck in processing"
+            description: "{{ $value }} jobs are past their visibility deadline and no worker reclaims them. Check that a worker runs for this queue."
+        - alert: RedkernJobsPausedLong
+          expr: max by (queue) (redkern_jobs_paused) == 1
+          for: 1h
+          labels:
+            severity: warning
+          annotations:
+            summary: "jobs queue {{ $labels.queue }} is paused for more than 1 h"
+            description: "Jobs accumulate while paused; TTL may expire them. Resume in the jobs sidebar or with msg.control = resume."

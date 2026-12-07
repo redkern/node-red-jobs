@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="40" height="60" viewBox="0 0 40 60">
+  <title>Jobs worker</title>
+  <g fill="none" stroke="#fff" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.6">
+    <path d="M7 17h26v6H7zM9 23v15h22V23M17 27h6"/>
+    <circle cx="16" cy="49" r="3.2"/><path d="M16 43.5v2M16 52.5v2M10.5 49h2M19.5 49h2M22.5 49h6m0 0-3-3m3 3-3 3"/>
+  </g>
+</svg>

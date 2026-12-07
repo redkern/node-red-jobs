@@ -1,0 +1,70 @@
+{
+  "name": "@redkern/node-red-jobs",
+  "version": "1.0.0-alpha.1",
+  "description": "Durable delayed one-off jobs for Node-RED: schedule, cancel by tag, process with Redis-backed workers",
+  "keywords": [
+    "node-red",
+    "node-red-contrib",
+    "redkern",
+    "delayed",
+    "jobs",
+    "queue",
+    "redis"
+  ],
+  "license": "Apache-2.0",
+  "author": "Yehor Roshcha",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/redkern/node-red-jobs.git"
+  },
+  "bugs": {
+    "url": "https://github.com/redkern/node-red-jobs/issues"
+  },
+  "homepage": "https://github.com/redkern/node-red-jobs#readme",
+  "publishConfig": {
+    "access": "public"
+  },
+  "redkern": {
+    "reqPrefix": "JOB"
+  },
+  "type": "commonjs",
+  "engines": {
+    "node": ">=22"
+  },
+  "exports": {
+    "./testing": "./testing.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "lib/",
+    "nodes/",
+    "testing.js",
+    "examples/",
+    "observability/",
+    "README.md",
+    "CHANGELOG.md",
+    "SECURITY.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "node --unhandled-rejections=strict --test test/unit/*.test.js",
+    "test:integration": "node --unhandled-rejections=strict --test --test-concurrency=1 test/integration/*.test.js",
+    "verify:requirements": "node scripts/check-req-ids.js",
+    "validate": "npx --yes node-red-dev validate",
+    "test:load": "node scripts/load-test.js"
+  },
+  "dependencies": {
+    "@redkern/node-red-kit": "^1.5.0",
+    "ioredis": "^6.1.1"
+  },
+  "devDependencies": {
+    "node-red": "^5.0.7",
+    "node-red-node-test-helper": "0.3.6"
+  },
+  "node-red": {
+    "version": ">=4.1.0 <6.0.0",
+    "nodes": {
+      "redkern-jobs": "nodes/jobs.js"
+    }
+  }
+}

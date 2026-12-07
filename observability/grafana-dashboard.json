@@ -1,0 +1,243 @@
+{
+  "title": "redkern jobs",
+  "uid": "redkern-jobs",
+  "schemaVersion": 39,
+  "version": 1,
+  "editable": true,
+  "tags": [
+    "redkern",
+    "node-red",
+    "jobs"
+  ],
+  "time": {
+    "from": "now-6h",
+    "to": "now"
+  },
+  "refresh": "30s",
+  "templating": {
+    "list": [
+      {
+        "name": "datasource",
+        "type": "datasource",
+        "query": "prometheus",
+        "label": "Prometheus"
+      },
+      {
+        "name": "queue",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "${datasource}"
+        },
+        "query": "label_values(redkern_jobs_scheduled_total, queue)",
+        "includeAll": true,
+        "multi": true,
+        "current": {
+          "text": "All",
+          "value": "$__all"
+        },
+        "refresh": 2
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "Due lag",
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max by (queue) (redkern_jobs_due_lag_seconds{queue=~\"$queue\"})",
+          "legendFormat": "{{queue}}"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "Waiting and processing",
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max by (queue) (redkern_jobs_scheduled{queue=~\"$queue\"})",
+          "legendFormat": "{{queue}} scheduled"
+        },
+        {
+          "refId": "B",
+          "expr": "max by (queue) (redkern_jobs_processing{queue=~\"$queue\"})",
+          "legendFormat": "{{queue}} processing"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Scheduled / claimed / acked per second",
+      "gridPos": {
+        "x": 0,
+        "y": 8,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (queue) (rate(redkern_jobs_scheduled_total{queue=~\"$queue\"}[5m]))",
+          "legendFormat": "{{queue}} scheduled"
+        },
+        {
+          "refId": "B",
+          "expr": "sum by (queue) (rate(redkern_jobs_claimed_total{queue=~\"$queue\"}[5m]))",
+          "legendFormat": "{{queue}} claimed"
+        },
+        {
+          "refId": "C",
+          "expr": "sum by (queue) (rate(redkern_jobs_acked_total{queue=~\"$queue\"}[5m]))",
+          "legendFormat": "{{queue}} acked"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "Dead by reason",
+      "gridPos": {
+        "x": 12,
+        "y": 8,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (queue, reason) (increase(redkern_jobs_dead_total{queue=~\"$queue\"}[15m]))",
+          "legendFormat": "{{queue}} {{reason}}"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Retries, cancels, token conflicts",
+      "gridPos": {
+        "x": 0,
+        "y": 16,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (queue) (rate(redkern_jobs_nacked_total{queue=~\"$queue\"}[5m]))",
+          "legendFormat": "{{queue}} nack"
+        },
+        {
+          "refId": "B",
+          "expr": "sum by (queue) (rate(redkern_jobs_cancelled_total{queue=~\"$queue\"}[5m]))",
+          "legendFormat": "{{queue}} cancel"
+        },
+        {
+          "refId": "C",
+          "expr": "sum by (queue) (rate(redkern_jobs_conflicts_total{queue=~\"$queue\"}[5m]))",
+          "legendFormat": "{{queue}} conflict"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "Stalled and paused",
+      "gridPos": {
+        "x": 12,
+        "y": 16,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max by (queue) (redkern_jobs_stalled{queue=~\"$queue\"})",
+          "legendFormat": "{{queue}} stalled"
+        },
+        {
+          "refId": "B",
+          "expr": "max by (queue) (redkern_jobs_paused{queue=~\"$queue\"})",
+          "legendFormat": "{{queue}} paused"
+        }
+      ]
+    }
+  ]
+}
