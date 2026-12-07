@@ -3,6 +3,7 @@ name: release
 on:
   push:
     tags: ['v*']
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -13,6 +14,7 @@ concurrency:
 
 jobs:
   checks:
+    if: github.event_name == 'push'
     uses: ./.github/workflows/ci.yml
 
   publish:
@@ -66,3 +68,29 @@ jobs:
         run: |
           gh release create "$GITHUB_REF_NAME" redkern-node-red-jobs-*.tgz \
             --title "$GITHUB_REF_NAME" --generate-notes --verify-tag
+
+  remove-bootstrap-latest:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    environment: npm
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm install --global npm@12.2.0
+      - name: Remove latest only from the bootstrap prerelease
+        run: |
+          set -o pipefail
+          npm dist-tag ls @redkern/node-red-jobs | tee "$RUNNER_TEMP/tags-before"
+          grep -Fx 'latest: 1.0.0-alpha.1' "$RUNNER_TEMP/tags-before"
+          grep -Fx 'next: 1.0.0-alpha.1' "$RUNNER_TEMP/tags-before"
+          env -u NODE_AUTH_TOKEN npm dist-tag rm @redkern/node-red-jobs latest
+          npm dist-tag ls @redkern/node-red-jobs | tee "$RUNNER_TEMP/tags-after"
+          grep -Fx 'next: 1.0.0-alpha.1' "$RUNNER_TEMP/tags-after"
+          if grep -q '^latest:' "$RUNNER_TEMP/tags-after"; then
+            echo 'latest is still present' >&2
+            exit 1
+          fi

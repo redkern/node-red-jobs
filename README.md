@@ -178,7 +178,7 @@ npx node-red-dev validate
 
 ## Releases
 
-Version tags run the Node 22/24 CI checks before publishing. Prerelease tags use the GitHub `NPM_BOOTSTRAP_TOKEN` secret and publish to the npm `next` dist-tag. Stable tags publish to npm with Trusted Publishing from the `npm` GitHub environment and create a GitHub Release. Configure the npm trusted publisher for `.github/workflows/release.yml` and the `npm` environment before the stable release.
+Version tags run the Node 22/24 CI checks before publishing. Prerelease tags use the GitHub `NPM_BOOTSTRAP_TOKEN` secret and publish to the npm `next` dist-tag. Stable tags publish to npm with Trusted Publishing from the `npm` GitHub environment and create a GitHub Release. Configure the npm trusted publisher for `.github/workflows/release.yml` and the `npm` environment before the stable release. The release workflow can also be run manually to remove `latest` from the bootstrap alpha, provided npm Trusted Publishing has permission to manage dist-tags; it refuses to remove any other version.
 
 ## Requirement traceability
 
