@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.1 - 2026-12-07
+
+- Restore README metadata for npm and the Node-RED Flow Library.
+
 ## 1.0.0 - 2026-12-07
 
 - First stable release of the Jobs palette.

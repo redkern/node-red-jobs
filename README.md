@@ -2,7 +2,7 @@
 
 Durable delayed one-off jobs for Node-RED. "Send a push 2 hours after the trip" survives a pod restart, can be cancelled by tag, and is processed by Redis-backed workers across the cluster. Calendar schedules (cron, "every day") stay in the scheduler palette.
 
-> **Status:** Stable release 1.0.0.
+> **Status:** Stable release 1.0.1.
 
 ## Requirements
 
