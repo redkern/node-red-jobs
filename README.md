@@ -2,7 +2,7 @@
 
 Durable delayed one-off jobs for Node-RED. "Send a push 2 hours after the trip" survives a pod restart, can be cancelled by tag, and is processed by Redis-backed workers across the cluster. Calendar schedules (cron, "every day") stay in the scheduler palette.
 
-> **Status:** `1.0.0-alpha.1` is a prerelease; the stable release is pending.
+> **Status:** Stable release 1.0.0.
 
 ## Requirements
 
@@ -13,7 +13,7 @@ Durable delayed one-off jobs for Node-RED. "Send a push 2 hours after the trip" 
 ## Install
 
 ```sh
-npm install @redkern/node-red-jobs@1.0.0-alpha.1
+npm install @redkern/node-red-jobs
 ```
 
 Import `examples/review-push.json` for a working flow (set `REDIS_HOST`).
@@ -178,7 +178,7 @@ npx node-red-dev validate
 
 ## Releases
 
-Version tags run the Node 22/24 CI checks before publishing. Prerelease tags use the GitHub `NPM_BOOTSTRAP_TOKEN` secret and publish to the npm `next` dist-tag. npm also assigned `latest` to the bootstrap alpha; an attempt to remove it was rejected by the registry. Stable tags publish to npm with Trusted Publishing from the `npm` GitHub environment and create a GitHub Release. Configure the npm trusted publisher for `.github/workflows/release.yml` and the `npm` environment before the stable release.
+Version tags run the Node 22/24 CI checks before publishing. Prerelease tags use the GitHub `NPM_BOOTSTRAP_TOKEN` secret and publish to the npm `next` dist-tag. Stable tags publish to npm with Trusted Publishing from the `npm` GitHub environment and create a GitHub Release. Configure the npm trusted publisher for `.github/workflows/release.yml` and the `npm` environment.
 
 ## Requirement traceability
 

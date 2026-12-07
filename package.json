@@ -1,6 +1,6 @@
 {
   "name": "@redkern/node-red-jobs",
-  "version": "1.0.0-alpha.1",
+  "version": "1.0.0",
   "description": "Durable delayed one-off jobs for Node-RED: schedule, cancel by tag, process with Redis-backed workers",
   "keywords": [
     "node-red",

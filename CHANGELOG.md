@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.0 - 2026-12-07
+
+- First stable release of the Jobs palette.
+- Validated against Kit 1.5.0 and ioredis 6.1.1, including a local 1M-job load test.
+
 ## 1.0.0-alpha.1 - 2026-12-07
 
 First implementation of the TZ "@redkern/node-red-jobs".
