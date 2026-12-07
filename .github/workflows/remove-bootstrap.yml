@@ -1,0 +1,28 @@
+name: Remove bootstrap version
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  remove-bootstrap:
+    runs-on: ubuntu-latest
+    environment: npm
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          registry-url: https://registry.npmjs.org
+      - run: npm install --global npm@11.15.0
+      - name: Verify stable version
+        run: |
+          test "$(npm view @redkern/node-red-jobs@latest version)" = '1.0.0'
+          test "$(npm view @redkern/node-red-jobs@1.0.0-alpha.1 version)" = '1.0.0-alpha.1'
+          curl --fail --silent --show-error --output /dev/null \
+            'https://registry.npmjs.org/@redkern/node-red-jobs/-/node-red-jobs-1.0.0.tgz'
+      - name: Remove bootstrap version
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_BOOTSTRAP_TOKEN }}
+        run: npm unpublish @redkern/node-red-jobs@1.0.0-alpha.1
